@@ -1,0 +1,132 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <title>Anomaly Detection + Local LLM</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <style>
+    :root { color-scheme: light dark; }
+    body { font-family: system-ui, -apple-system, Segoe UI, sans-serif; max-width: 960px; margin: 2rem auto; padding: 0 1rem; line-height: 1.4; }
+    h1 { margin-bottom: 0.2rem; }
+    p.sub { color: #666; margin-top: 0; }
+    label { display: block; margin: 1rem 0 0.3rem; font-weight: 600; }
+    textarea { width: 100%; min-height: 220px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 0.85rem; padding: 0.5rem; box-sizing: border-box; }
+    input[type=text] { width: 100%; padding: 0.4rem; box-sizing: border-box; }
+    button { margin-top: 1rem; padding: 0.6rem 1.2rem; font-size: 1rem; cursor: pointer; }
+    .warn { background: #fff6d6; border: 1px solid #e6c87a; padding: 0.6rem 0.8rem; border-radius: 4px; margin: 1rem 0; }
+    .summary { background: #eef4ff; border: 1px solid #bcd0f5; padding: 0.6rem 0.8rem; border-radius: 4px; margin: 1rem 0; }
+    table { width: 100%; border-collapse: collapse; margin-top: 0.5rem; }
+    th, td { text-align: left; padding: 0.4rem 0.5rem; border-bottom: 1px solid #ddd; vertical-align: top; font-size: 0.9rem; }
+    th { background: #f4f4f4; }
+    .muted { color: #777; font-size: 0.85rem; }
+    #health { float: right; font-size: 0.85rem; color: #555; }
+  </style>
+</head>
+<body>
+  <span id="health">checking…</span>
+  <h1>Anomaly Detection + Local LLM</h1>
+  <p class="sub">PyOD finds the anomalies. A local Ollama model explains them. No API keys, no payment.</p>
+
+  <label for="context">Context (optional)</label>
+  <input id="context" type="text" value="hourly CPU % on web-01" />
+
+  <label for="points">Points (JSON array of <code>{timestamp, value}</code>)</label>
+  <textarea id="points"></textarea>
+
+  <button id="run">Analyze</button>
+  <span id="status" class="muted" style="margin-left: 0.8rem;"></span>
+
+  <div id="warning" class="warn" style="display:none;"></div>
+  <div id="summary" class="summary" style="display:none;"></div>
+  <div id="results"></div>
+
+<script>
+// Sample series: flat baseline ~12 with one injected spike at index 14.
+(function seed() {
+  const base = new Date("2026-04-23T00:00:00Z").getTime();
+  const pts = [];
+  for (let i = 0; i < 24; i++) {
+    const ts = new Date(base + i * 3600_000).toISOString();
+    let v = 12 + Math.sin(i / 3) * 0.8 + (Math.random() - 0.5) * 0.5;
+    if (i === 14) v = 97.3;
+    pts.push({ timestamp: ts, value: Number(v.toFixed(2)) });
+  }
+  document.getElementById("points").value = JSON.stringify(pts, null, 2);
+})();
+
+async function checkHealth() {
+  try {
+    const r = await fetch("/health");
+    const j = await r.json();
+    document.getElementById("health").textContent =
+      `ollama: ${j.ollama} · model: ${j.model}${j.model_loaded ? " · saved model loaded" : ""}`;
+  } catch {
+    document.getElementById("health").textContent = "health check failed";
+  }
+}
+checkHealth();
+
+document.getElementById("run").addEventListener("click", async () => {
+  const btn = document.getElementById("run");
+  const statusEl = document.getElementById("status");
+  const warnEl = document.getElementById("warning");
+  const sumEl = document.getElementById("summary");
+  const resEl = document.getElementById("results");
+  warnEl.style.display = "none"; sumEl.style.display = "none"; resEl.innerHTML = "";
+
+  let points;
+  try {
+    points = JSON.parse(document.getElementById("points").value);
+  } catch (e) {
+    warnEl.textContent = "Points field is not valid JSON: " + e.message;
+    warnEl.style.display = "block";
+    return;
+  }
+
+  btn.disabled = true;
+  statusEl.textContent = "running detection + asking the local LLM…";
+  try {
+    const r = await fetch("/analyze", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ points, context: document.getElementById("context").value }),
+    });
+    if (!r.ok) {
+      const text = await r.text();
+      warnEl.textContent = `HTTP ${r.status}: ${text}`;
+      warnEl.style.display = "block";
+      return;
+    }
+    const j = await r.json();
+    if (j.warning) { warnEl.textContent = j.warning; warnEl.style.display = "block"; }
+    if (j.summary) { sumEl.textContent = j.summary; sumEl.style.display = "block"; }
+
+    if (j.anomalies.length === 0) {
+      resEl.innerHTML = "<p class=muted>No anomalies detected.</p>";
+    } else {
+      const rows = j.anomalies.map(a => `
+        <tr>
+          <td>${a.index}</td>
+          <td>${a.timestamp}</td>
+          <td>${a.value}</td>
+          <td>${a.score.toFixed(3)}</td>
+          <td>${a.explanation ?? "<span class=muted>no explanation (see warning)</span>"}</td>
+        </tr>`).join("");
+      resEl.innerHTML = `
+        <table>
+          <thead><tr><th>#</th><th>timestamp</th><th>value</th><th>score</th><th>explanation</th></tr></thead>
+          <tbody>${rows}</tbody>
+        </table>
+        <p class=muted>detector: ${j.detector} · model: ${j.model}</p>`;
+    }
+  } catch (e) {
+    warnEl.textContent = "Request failed: " + e.message;
+    warnEl.style.display = "block";
+  } finally {
+    btn.disabled = false;
+    statusEl.textContent = "";
+  }
+});
+</script>
+</body>
+</html>

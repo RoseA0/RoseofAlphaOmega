@@ -1,2 +1,6 @@
-fastapi==0.111.0
-uvicorn==0.29.0
+fastapi==0.115.0
+uvicorn==0.30.6
+pyod==2.0.2
+numpy>=1.26,<3
+ollama>=0.3.3
+joblib>=1.4
